@@ -34,6 +34,12 @@ import { mapPool } from '../lib/async';
 import { readStoredDataset } from '../lib/stored-dataset';
 import { escapeHtml } from '../lib/html';
 import {
+	escapeMarkdown,
+	markdownLink,
+	type DiscordEmbed,
+	type EmbedButton
+} from '../lib/discord-embed';
+import {
 	breadcrumbJsonLd,
 	breadcrumbNav,
 	readRoutePreloads,
@@ -65,7 +71,7 @@ type PrerenderManifest = Record<string, PrerenderManifestEntry>;
 // Bump when the page rendering logic (productHtml, minifyHtml, the SEO
 // template, ...) changes in a way that can alter existing pages without the
 // template or product data changing, forcing a full re-render.
-const RENDER_VERSION = 13;
+const RENDER_VERSION = 14;
 
 function sha256Hex(value: string): string {
 	const hasher = new CryptoHasher('sha256');
@@ -260,6 +266,120 @@ function sizesHtml(group: VariantGroup, currentId: string): string {
 				)}</a></li>`
 		)
 		.join('')}</ul></section>`;
+}
+
+/** The app's MAX_COMPARE_PRODUCTS, whose module needs a browser to import */
+const MAX_COMPARE_PRODUCTS = 6;
+
+/** The comparison of the products, as the app's `compareURL` writes it */
+const comparisonUrl = (ids: string[]) =>
+	`${SITE_URL}/vertailu/?ids=${ids.map(encodeURIComponent).join(',')}`;
+
+/** `/?Column=value`, the front page filtered */
+const filterUrl = (column: string, value: string) =>
+	`${SITE_URL}/?${new URLSearchParams({ [column]: value })}`;
+
+function productEmbed(product: {
+	id: string;
+	name: string;
+	manufacturer: string;
+	country: string;
+	volume: number | null;
+	percentage: number | null;
+	price: number | null;
+	pricePerLitre: number | null;
+	normalPrice: number | null;
+	gramsPerEuro: number | null;
+	image: string;
+	removed: boolean;
+	rank: CategoryRank | null;
+	categoryTrail: CategoryNode[];
+	variantGroup: VariantGroup | null;
+}): DiscordEmbed {
+	const { id, name, manufacturer, country, price, rank, categoryTrail, variantGroup } = product;
+	const origin = [manufacturer, country].filter(Boolean).join(' · ');
+	const priceLine = [
+		price !== null
+			? `${product.normalPrice !== null ? `~~${euros(product.normalPrice)}~~ ` : ''}**${euros(price)}**`
+			: '',
+		product.volume !== null ? `${fiNumber(product.volume, 3)} l` : '',
+		product.percentage !== null ? `${fiNumber(product.percentage, 1)} %` : '',
+		product.pricePerLitre !== null ? `${euros(product.pricePerLitre)}/l` : ''
+	]
+		.filter(Boolean)
+		.join(' · ');
+	const efficiency = [
+		product.gramsPerEuro !== null
+			? `**${fiNumber(product.gramsPerEuro, 2)} g/€** alkoholia euroa kohden`
+			: '',
+		rank
+			? `sijalla ${rank.rank}/${rank.total.toLocaleString('fi-FI')} kategoriassa ${markdownLink(rank.name, `${SITE_URL}${rank.path}`)}`
+			: ''
+	]
+		.filter(Boolean)
+		.join(', ');
+
+	const sizes = variantGroup?.members ?? [];
+	const otherSizes = sizes.filter((member) => member.id !== id);
+	// By volume alone, unless several sizes hold the same amount (e.g. glass and plastic bottles)
+	const sizeLabel = (member: (typeof sizes)[number]) => {
+		const litres = member.volume !== null ? `${fiNumber(member.volume, 3)} l` : '';
+		const unique = litres && sizes.filter((other) => other.volume === member.volume).length === 1;
+		return unique ? litres : [member.name, litres].filter(Boolean).join(' ');
+	};
+	const actions: EmbedButton[] = [
+		{ label: 'Avaa tuote', url: productUrl(id) },
+		{
+			label: 'Samankaltaiset',
+			url: `${SITE_URL}/vastaavat/${encodeURIComponent(id)}/`
+		},
+		{ label: 'Vertaile', url: comparisonUrl([id]) },
+		...(product.removed
+			? []
+			: [{ label: 'Alko.fi', url: `https://www.alko.fi/tuotteet/${encodeURIComponent(id)}` }])
+	];
+	const browse: EmbedButton[] = [
+		...categoryTrail.map((node) => ({ label: node.name, url: `${SITE_URL}${node.path}` })),
+		...(manufacturer
+			? [{ label: manufacturer, url: filterUrl(AllColumns.Manufacturer, manufacturer) }]
+			: [])
+	];
+
+	return [
+		{
+			text: [
+				`## ${markdownLink(name, productUrl(id))}`,
+				origin ? escapeMarkdown(origin) : '',
+				product.removed ? '**Poistunut valikoimasta**' : ''
+			]
+				.filter(Boolean)
+				.join('\n')
+		},
+		{ text: [priceLine, efficiency].filter(Boolean).join('\n') },
+		{ image: product.image, alt: name },
+		{ buttons: actions },
+		{ buttons: browse, drop: 1 },
+		...(otherSizes.length
+			? [
+					{
+						drop: 2,
+						buttons: [
+							{
+								label: 'Vertaile kokoja',
+								// This product and as many others as the comparison holds
+								url: comparisonUrl(
+									[id, ...otherSizes.map((member) => member.id)].slice(0, MAX_COMPARE_PRODUCTS)
+								)
+							},
+							...otherSizes.slice(0, 4).map((member) => ({
+								label: sizeLabel(member),
+								url: productUrl(member.id)
+							}))
+						]
+					}
+				]
+			: [])
+	];
 }
 
 function productHtml(
@@ -500,6 +620,23 @@ function productHtml(
 		preloadImageType: 'image/avif',
 		route,
 		jsonLd: [jsonLd, breadcrumbList],
+		discordEmbed: productEmbed({
+			id,
+			name,
+			manufacturer,
+			country: asText(fields.Valmistusmaa),
+			volume,
+			percentage: asNumber(fields['Alkoholi-%']),
+			price,
+			pricePerLitre,
+			normalPrice: sale ? asNumber(sale.normalPrice) : null,
+			gramsPerEuro: metrics?.gramsPerEuro ?? null,
+			image: ogImage,
+			removed: Boolean(product.meta?.removedFromSelection),
+			rank,
+			categoryTrail,
+			variantGroup
+		}),
 		// A one-product data.json, which the product page shows until the full price list loads
 		data: { schema, products: { [id]: product } } satisfies StoredDataset,
 		fallbackName: 'product',
@@ -538,6 +675,65 @@ function categoryProduct(schema: string[], product: StoredProduct): CategoryProd
 		typeSlug: categorySlug(asText(fields.Tyyppi)),
 		subTypeSlug: categorySlug(asText(fields.Alatyyppi))
 	};
+}
+
+const CATEGORY_EMBED_PRODUCTS = 5;
+
+function categoryEmbed(category: {
+	name: string;
+	description: string;
+	url: string;
+	image: string;
+	trail: CategoryNode[];
+	links: CategoryNode[];
+	products: CategoryProduct[];
+}): DiscordEmbed {
+	const { name, url, trail, links, products } = category;
+	const [type, subType] = trail;
+	const actions: EmbedButton[] = [
+		{ label: trail.length ? 'Avaa kategoria' : 'Kaikki kategoriat', url }
+	];
+	if (type) {
+		const changes = new URLSearchParams({
+			tyyppi: type.slug,
+			...(subType ? { alatyyppi: subType.slug } : {})
+		});
+		actions.push(
+			{ label: 'Hinnanmuutokset', url: `${SITE_URL}/hinnanmuutokset/?${changes}` },
+			{ label: 'RSS-syöte', url: `${SITE_URL}${categoryFeedPath(type.slug, subType?.slug)}.xml` },
+			...(subType ? [{ label: type.name, url: `${SITE_URL}${type.path}` }] : []),
+			{ label: 'Kaikki kategoriat', url: `${SITE_URL}${CATEGORY_BASE_PATH}/` }
+		);
+	} else {
+		actions.push({ label: 'Etusivu', url: `${SITE_URL}/` });
+	}
+	const top = products
+		.slice(0, CATEGORY_EMBED_PRODUCTS)
+		.map(
+			(product, index) =>
+				`${index + 1}. ${markdownLink(product.name, productUrl(product.id))} · ${euros(product.price)}`
+		);
+
+	return [
+		{ text: `## ${markdownLink(name, url)}\n${escapeMarkdown(category.description)}` },
+		{ image: category.image, alt: name, drop: 1 },
+		...(top.length
+			? [{ text: `**Eniten alkoholia euroa kohden**\n${top.join('\n')}`, drop: 2 }]
+			: []),
+		{ buttons: actions },
+		...(links.length
+			? [
+					{
+						drop: 3,
+						// The largest, in the two rows that fit
+						buttons: [...links]
+							.sort((a, b) => b.count - a.count)
+							.slice(0, 10)
+							.map((node) => ({ label: node.name, url: `${SITE_URL}${node.path}` }))
+					}
+				]
+			: [])
+	];
 }
 
 /** Renders a category page, or the /kategoriat/ index when `trail` is empty. */
@@ -624,6 +820,15 @@ function categoryHtml(
 			: [],
 		route,
 		jsonLd: [collectionPage, breadcrumbList],
+		discordEmbed: categoryEmbed({
+			name,
+			description,
+			url,
+			image: ogImage,
+			trail,
+			links,
+			products
+		}),
 		fallbackName: 'category',
 		fallbackHtml: `\t\t${breadcrumbNav(trail.slice(0, -1))}
 \t\t<h1>${escapeHtml(node ? node.name : 'Kategoriat')}</h1>

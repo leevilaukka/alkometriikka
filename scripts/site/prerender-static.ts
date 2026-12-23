@@ -4,6 +4,13 @@ import Bun from 'bun';
 import { readOption } from '../lib/cli';
 import { escapeHtml } from '../lib/html';
 import {
+	escapeMarkdown,
+	markdownLink,
+	type DiscordEmbed,
+	type EmbedButton
+} from '../lib/discord-embed';
+import { AllColumns } from '../../src/lib/utils/constants/columns';
+import {
 	breadcrumbJsonLd,
 	breadcrumbNav,
 	readRoutePreloads,
@@ -147,6 +154,101 @@ function openingHoursSpecification(hours: OpeningHours[]) {
 	});
 }
 
+/** A button to another page of the site */
+const pageButton = (label: string, path: string): EmbedButton => ({
+	label,
+	url: `${SITE_URL}${path}`
+});
+
+/** Where each static page's card leads, besides the page itself */
+const RELATED_PAGES: Record<string, string[]> = {
+	'/laskin/': ['/boolilaskuri/', '/listat/'],
+	'/boolilaskuri/': ['/laskin/', '/listat/'],
+	'/tilastot/': ['/hinnanmuutokset/', '/kategoriat/'],
+	'/myymalat/': ['/kompassi/'],
+	'/skanneri/': ['/listat/', '/seuratut/'],
+	'/kompassi/': ['/myymalat/'],
+	'/hinnanmuutokset/': ['/seuratut/', '/tilastot/', '/kategoriat/'],
+	'/listat/': ['/seuratut/', '/skanneri/'],
+	'/seuratut/': ['/hinnanmuutokset/', '/listat/']
+};
+
+const SECTIONS = [...STATIC_PAGES, { path: '/kategoriat/', title: 'Kategoriat' }];
+
+const sectionButton = (path: string) =>
+	pageButton(SECTIONS.find((section) => section.path === path)!.title, path);
+
+function pageEmbed(
+	page: { path: string; title: string; description: string },
+	buttons: EmbedButton[]
+): DiscordEmbed {
+	return [
+		{
+			text: `## ${markdownLink(page.title, `${SITE_URL}${page.path}`)}\n${escapeMarkdown(page.description)}`
+		},
+		{ image: OG_IMAGE, alt: OG_IMAGE_ALT, drop: 1 },
+		{ buttons }
+	];
+}
+
+function staticEmbed(page: (typeof STATIC_PAGES)[number]): DiscordEmbed {
+	return pageEmbed(page, [
+		pageButton(`Avaa ${page.title.toLowerCase()}`, page.path),
+		...(RELATED_PAGES[page.path] ?? []).map(sectionButton),
+		...(page.path === '/hinnanmuutokset/' ? [pageButton('RSS-syöte', '/rss.xml')] : []),
+		pageButton('Etusivu', '/')
+	]);
+}
+
+function storeEmbed(store: {
+	name: string;
+	url: string;
+	address: string;
+	hours: OpeningHours[];
+	exceptions: ExceptionHours[];
+	mapQuery: string;
+	storeName: string;
+	id: string;
+}): DiscordEmbed {
+	const destination = encodeURIComponent(store.mapQuery);
+	const hours = store.hours.map(
+		({ weekday, hours: value }) => `${WEEKDAY_LABELS_FI[weekday].slice(0, 2)} ${value}`
+	);
+	const exceptions = store.exceptions
+		.slice(0, 5)
+		.map(({ date, hours: value }) => `${dateLabel(date)} ${value}`);
+	return [
+		{
+			text: `## ${markdownLink(store.name, store.url)}\n${escapeMarkdown(store.address)}`
+		},
+		...(hours.length ? [{ text: `**Aukioloajat**\n${hours.join('\n')}`, drop: 1 }] : []),
+		...(exceptions.length
+			? [{ text: `**Poikkeusaukioloajat**\n${exceptions.join('\n')}`, drop: 2 }]
+			: []),
+		{
+			buttons: [
+				{ label: 'Avaa myymälä', url: store.url },
+				{
+					label: 'Selaa valikoimaa',
+					url: `${SITE_URL}/?${new URLSearchParams({ [AllColumns.StoreAvailability]: store.storeName })}`
+				},
+				{
+					label: 'Reittiohjeet',
+					url: `https://www.google.com/maps/dir/?api=1&destination=${destination}`
+				},
+				{
+					label: 'Alko.fi',
+					url: `https://www.alko.fi/myymalat-palvelut/${encodeURIComponent(store.id)}`
+				}
+			]
+		},
+		{
+			drop: 3,
+			buttons: [pageButton('Kaikki myymälät', '/myymalat/'), sectionButton('/kompassi/')]
+		}
+	];
+}
+
 function storeStub(template: string, route: RouteAssets | undefined, store: StoreData): string {
 	const id = text(store.id);
 	const name = text(store.name);
@@ -220,6 +322,16 @@ function storeStub(template: string, route: RouteAssets | undefined, store: Stor
 		ogImageAlt: OG_IMAGE_ALT,
 		route,
 		jsonLd: [jsonLd, breadcrumb],
+		discordEmbed: storeEmbed({
+			name: `Alko ${name}`,
+			url,
+			address: storeAddress(input),
+			hours,
+			exceptions,
+			mapQuery,
+			storeName: name,
+			id
+		}),
 		fallbackName: 'store',
 		fallbackHtml: `\t\t${breadcrumbNav(trail)}
 \t\t<h1>${escapeHtml(`Alko ${name}`)}</h1>
@@ -292,6 +404,7 @@ function storeIndexStub(
 		ogImageAlt: OG_IMAGE_ALT,
 		route,
 		jsonLd: [jsonLd, breadcrumbJsonLd([{ name: page.title, url }])],
+		discordEmbed: staticEmbed(page),
 		fallbackName: 'page',
 		fallbackHtml: `\t\t${breadcrumbNav([])}
 \t\t<h1>${escapeHtml(page.title)}</h1>
@@ -336,6 +449,7 @@ function staticStub(
 		ogImageAlt: OG_IMAGE_ALT,
 		route,
 		jsonLd: [jsonLd, breadcrumbJsonLd([{ name: page.title, url }])],
+		discordEmbed: staticEmbed(page),
 		fallbackName: 'page',
 		fallbackHtml: `\t\t${breadcrumbNav([])}
 \t\t<h1>${escapeHtml(page.title)}</h1>
@@ -349,7 +463,6 @@ function staticStub(
  * JSON-LD already live in app.html, outside the replaced section.
  */
 function homeStub(template: string, route: RouteAssets | undefined): string {
-	const sections = [...STATIC_PAGES, { path: '/kategoriat/', title: 'Kategoriat' }];
 	return renderStub(template, {
 		title: HOME_PAGE.title,
 		description: HOME_PAGE.description,
@@ -359,12 +472,26 @@ function homeStub(template: string, route: RouteAssets | undefined): string {
 		ogImageAlt: OG_IMAGE_ALT,
 		route,
 		jsonLd: [],
+		discordEmbed: pageEmbed(HOME_PAGE, [
+			pageButton('Avaa Alkometriikka', '/'),
+			...[
+				'/kategoriat/',
+				'/hinnanmuutokset/',
+				'/listat/',
+				'/myymalat/',
+				'/laskin/',
+				'/boolilaskuri/',
+				'/tilastot/',
+				'/skanneri/'
+			].map(sectionButton),
+			pageButton('Daily', '/daily/')
+		]),
 		fallbackName: 'page',
 		fallbackHtml: `\t\t<h1>${escapeHtml(HOME_PAGE.title)}</h1>
 \t\t<p>${escapeHtml(HOME_PAGE.description)}</p>
-\t\t<ul>${sections
-			.map((page) => `<li><a href="${escapeHtml(page.path)}">${escapeHtml(page.title)}</a></li>`)
-			.join('')}</ul>`
+\t\t<ul>${SECTIONS.map(
+			(page) => `<li><a href="${escapeHtml(page.path)}">${escapeHtml(page.title)}</a></li>`
+		).join('')}</ul>`
 	});
 }
 

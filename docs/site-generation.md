@@ -33,6 +33,21 @@ replacement and a small minifier are in `scripts/lib/html.ts`. Page copy (descri
 comes from `src/lib/utils/app/seo.ts` and `categories.ts`, the same functions the client uses for
 `setSEO()`.
 
+### Discord component embeds
+
+Every stub also carries a [Component Embed](https://docs.discord.com/developers/link-previews/component-embeds),
+`<script type="application/json" id="discord:component-embed">`, which Discord shows in place of the
+Open Graph card: the page's text and image with link buttons (a product's similar products,
+comparison, sizes, category, manufacturer and alko.fi page; a category's subcategories, price
+changes and feed; a store's selection and directions; and so on).
+
+Discord rejects the whole embed past 3000 bytes of JSON or 40 components, so
+`scripts/lib/discord-embed.ts` leaves out blocks marked with `drop`, the highest number first, until
+it fits. If it still doesn't, the stub has no embed and Discord uses the Open Graph tags. Only link
+buttons are allowed. Discord caches previews for about 30 minutes; add a new query string
+(`?v=2`) to see a change sooner, and check a failing card with the
+[Embed Debugger](https://discord.com/developers/embeds).
+
 ### Product pages
 
 `scripts/site/prerender-products.ts --data <data.json> --out <dir> --template <404.html>

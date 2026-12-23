@@ -1,5 +1,6 @@
 import path from 'node:path';
 import Bun from 'bun';
+import { discordEmbedJson, type DiscordEmbed } from './discord-embed';
 import { OG_IMAGE_WIDTH, OG_IMAGE_HEIGHT } from '../og/og';
 import { escapeHtml, escapeJson, minifyHtml, replaceMarkedSection } from './html';
 import { STUB_DATA_ID } from '../../src/lib/utils/app/seo.ts';
@@ -61,6 +62,8 @@ export type StubPage = {
 	/** Extra meta tags placed after the og:image tags (e.g. product:price:*) */
 	ogExtra?: string[];
 	jsonLd: object[];
+	/** Discord's card for the link, in place of the Open Graph one (see discord-embed.ts) */
+	discordEmbed?: DiscordEmbed;
 	/** Becomes `data-prerendered-{fallbackName}` on the fallback article */
 	fallbackName: string;
 	fallbackHtml: string;
@@ -110,6 +113,7 @@ function routePreloadLinks(template: string, route: RouteAssets | undefined): st
 }
 
 export function renderStub(template: string, page: StubPage): string {
+	const discordEmbed = page.discordEmbed && discordEmbedJson(page.discordEmbed);
 	const metadata = [
 		`\t<meta name="description" content="${escapeHtml(page.description)}" />`,
 		...(page.keywords ? [`\t<meta name="keywords" content="${escapeHtml(page.keywords)}" />`] : []),
@@ -133,6 +137,9 @@ export function renderStub(template: string, page: StubPage): string {
 		...(page.ogExtra ?? []),
 		// X falls back to the og: title, description and image
 		`\t<meta name="twitter:card" content="summary_large_image" />`,
+		...(discordEmbed
+			? [`\t<script type="application/json" id="discord:component-embed">${discordEmbed}</script>`]
+			: []),
 		...page.jsonLd.map(
 			(entry) => `\t<script type="application/ld+json">${escapeJson(entry)}</script>`
 		)

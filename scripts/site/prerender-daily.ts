@@ -5,6 +5,7 @@ import { toISODateInTimeZone } from '../../src/lib/utils/catalog/sales';
 import { dayNumberForDate } from '../../src/lib/daily/dayNumber';
 import { readOption } from '../lib/cli';
 import { escapeHtml } from '../lib/html';
+import { escapeMarkdown, markdownLink } from '../lib/discord-embed';
 import { breadcrumbJsonLd, renderStub, SITE_URL } from '../lib/stub';
 
 /**
@@ -65,6 +66,17 @@ async function main() {
 		ogImage,
 		ogImageAlt: 'Alkometriikka Daily',
 		jsonLd: [jsonLd, breadcrumbJsonLd([{ name: 'Daily', url }])],
+		discordEmbed: [
+			{ text: `## ${markdownLink(TITLE, url)}\n${escapeMarkdown(DESCRIPTION)}` },
+			{ image: ogImage, alt: 'Alkometriikka Daily' },
+			{
+				buttons: [
+					{ label: 'Pelaa päivän visa', url },
+					{ label: 'Arkisto', url: `${SITE_URL}/daily/arkisto/` },
+					{ label: 'Alkometriikka', url: `${SITE_URL}/` }
+				]
+			}
+		],
 		// Crawlers that don't execute JS need real content in <body>, not just
 		// <head> metadata — otherwise there's no H1 for them to see.
 		fallbackName: 'daily',
