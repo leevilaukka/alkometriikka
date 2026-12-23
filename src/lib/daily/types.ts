@@ -1,5 +1,6 @@
 import type { DailyProduct } from './manifest';
 import type { GeneratedGame } from './questions';
+import type { DailyTheme } from './themes';
 
 /** Shapes persisted to localStorage for the Daily game (see LocalStorageKeys). */
 export type SavedDailyGame = {
@@ -7,6 +8,7 @@ export type SavedDailyGame = {
 	game: GeneratedGame;
 	/** The manifest's frozen pool, so display data never depends on the live catalog. */
 	products?: DailyProduct[];
+	theme?: DailyTheme;
 	completed?: boolean;
 	score?: number;
 	correct?: number;

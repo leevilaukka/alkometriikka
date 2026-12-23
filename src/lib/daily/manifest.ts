@@ -1,6 +1,7 @@
 import { AllColumns } from '$lib/utils/constants/columns';
 import type { PriceListItem } from '$lib/types';
 import { createRng, shuffle } from './rng';
+import { matchesTheme, themeForDate, type DailyTheme } from './themes';
 import {
 	DAILY_GAME_VERSION,
 	DAILY_QUESTION_COUNT,
@@ -21,6 +22,9 @@ import {
  * questions.
  */
 export const DAILY_POOL_SIZE = 24;
+
+/** Seasonal products in a themed day's pool. The rest are ordinary, to keep answer options varied. */
+export const DAILY_THEMED_POOL_SIZE = 16;
 
 /** Seeds the pool selection RNG. `attempt` lets the baker retry with a fresh pool. */
 const DAILY_POOL_SEED_PREFIX = 'alkometriikka-daily-pool-v1';
@@ -71,6 +75,8 @@ export type DailyGameManifest = {
 	seed: string;
 	gameHash: string;
 	products: DailyProduct[];
+	/** Set on holiday editions. Display only: the game is rebuilt from the pool and seed alone. */
+	theme?: DailyTheme;
 };
 
 function randomSeed(): string {
@@ -116,12 +122,28 @@ export async function generateDailyGameManifest(
 	if (!validProducts.length) throw new Error('No valid products to build a daily pool from');
 	const seed = randomSeed();
 
+	// Products no longer sold are left out of the seasonal part: last year's
+	// Christmas drinks would otherwise outnumber what is on the shelves.
+	let theme = themeForDate(date);
+	const seasonal = theme
+		? validProducts.filter((p) => !p[AllColumns.RemovedFromSelection] && matchesTheme(p, theme!))
+		: [];
+	// Too few to fill the themed part: an ordinary day without the label.
+	if (seasonal.length < DAILY_THEMED_POOL_SIZE) theme = null;
+
 	let pool: DailyProduct[] = [];
 	let game: GeneratedGame | null = null;
 	for (let attempt = 0; attempt < DAILY_POOL_MAX_ATTEMPTS; attempt += 1) {
-		pool = shuffle(validProducts, createRng(`${DAILY_POOL_SEED_PREFIX}-${date}-${seed}-${attempt}`))
-			.slice(0, DAILY_POOL_SIZE)
-			.map(trimProduct);
+		const poolRandom = createRng(`${DAILY_POOL_SEED_PREFIX}-${date}-${seed}-${attempt}`);
+		const themed = theme ? shuffle(seasonal, poolRandom).slice(0, DAILY_THEMED_POOL_SIZE) : [];
+		const themedIds = new Set(themed.map((p) => p[AllColumns.Number]));
+		const others = shuffle(validProducts, poolRandom)
+			.filter(
+				(p) =>
+					!themedIds.has(p[AllColumns.Number]) && !(theme && p[AllColumns.RemovedFromSelection])
+			)
+			.slice(0, DAILY_POOL_SIZE - themed.length);
+		pool = [...themed, ...others].map(trimProduct);
 		if (pool.length < 2) throw new Error('Daily product pool too small to build a game');
 		game = generateDailyGame(date, pool as unknown as PriceListItem[], createRng(seed));
 		const distinctVariants = new Set(game.questions.map(questionVariant)).size;
@@ -138,7 +160,8 @@ export async function generateDailyGameManifest(
 		date,
 		seed,
 		gameHash: await sha256Hex(JSON.stringify(game)),
-		products: pool
+		products: pool,
+		...(theme && { theme })
 	};
 }
 

@@ -11,6 +11,7 @@
 		type DailyProduct
 	} from '$lib/daily/manifest';
 	import { dayNumberForDate } from '$lib/daily/dayNumber';
+	import { DAILY_THEME_LABELS, type DailyTheme } from '$lib/daily/themes';
 	import {
 		DAILY_GAME_VERSION,
 		DAILY_QUESTION_COUNT,
@@ -224,13 +225,14 @@
 	function startDaily(catalog: PriceListItem[]) {
 		dailyError = null;
 		loadDailyGame(date, catalog)
-			.then(({ game: generated, products: frozen }) => {
+			.then(({ game: generated, products: frozen, theme }) => {
 				game = generated;
 				pool = frozen as unknown as PriceListItem[];
 				saved = {
 					date,
 					game: generated,
 					products: frozen,
+					theme,
 					currentIndex: 0,
 					points: [],
 					correctAnswers: [],
@@ -263,7 +265,7 @@
 	async function loadDailyGame(
 		date: string,
 		catalog: PriceListItem[]
-	): Promise<{ game: GeneratedGame; products: DailyProduct[] }> {
+	): Promise<{ game: GeneratedGame; products: DailyProduct[]; theme?: DailyTheme }> {
 		// The day's questions are pre-baked by the data pipeline into
 		// `/daily/<date>.json` so every visitor gets the exact same game and it
 		// is already available the moment a new day starts. The file never
@@ -283,7 +285,7 @@
 						const game = await reconstructDailyGame(manifest);
 						if (game) {
 							if (dev) console.info(`[daily] pinned manifest → ${manifest.gameHash} (${date})`);
-							return { game, products: manifest.products };
+							return { game, products: manifest.products, theme: manifest.theme };
 						}
 					}
 				}
@@ -555,7 +557,8 @@
 
 	function shareText() {
 		const grid = points.map(resultEmoji).join('');
-		return `🍺 Alkometriikka Daily — ${displayDate}\n${grid}\n${totalCorrect}/${DAILY_QUESTION_COUNT} oikein · ${totalScore} pistettä · 🔥 ${streak.current} päivän putki`;
+		const title = saved?.theme ? DAILY_THEME_LABELS[saved.theme] : 'Daily';
+		return `🍺 Alkometriikka ${title} — ${displayDate}\n${grid}\n${totalCorrect}/${DAILY_QUESTION_COUNT} oikein · ${totalScore} pistettä · 🔥 ${streak.current} päivän putki`;
 	}
 
 	async function shareResult(event: MouseEvent) {
@@ -694,6 +697,11 @@
 							class="rounded border border-brand-2 px-1.5 py-0.5 text-xs font-bold tracking-wide text-brand-2 uppercase"
 							>Beta</span
 						>
+						{#if runMode === 'daily' && saved?.theme}
+							<span class="rounded bg-brand-2 px-1.5 py-0.5 text-xs font-bold text-white"
+								>{DAILY_THEME_LABELS[saved.theme]}</span
+							>
+						{/if}
 					</div>
 				</div>
 				<div class="flex items-center gap-2">

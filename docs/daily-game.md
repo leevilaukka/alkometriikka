@@ -74,6 +74,21 @@ different generator code gets a mismatch instead of a different game.
   empty directory would re-roll games players are already playing. `DAILY_ALLOW_EMPTY=1` overrides
   it for a brand-new deployment.
 
+## Holiday editions
+
+On some days (`src/lib/daily/themes.ts`) 16 of the 24 pool products are seasonal and the manifest
+carries a `theme` field, which the Daily page shows as a label and in the share text.
+
+| Theme       | Days           | Seasonal products                    |
+| ----------- | -------------- | ------------------------------------ |
+| `christmas` | 24–26 December | Christmas words or glögi in the name |
+| `newYear`   | 31 December    | Sparkling wines and champagnes       |
+
+A holiday pool has no removed products. With fewer than 16 matches the day is an ordinary
+one. The theme only affects which pool is baked, so it needs no version bump. Like any manifest, a
+holiday that is already baked is not re-rolled: a new theme must be deployed at least three days
+ahead, or the date's file removed from `gh-pages` before the day starts.
+
 ## Archive
 
 Once a day is over its answers are public, so the archive stores the full game.
