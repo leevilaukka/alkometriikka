@@ -24,5 +24,19 @@
 		"startsAt": "2026-11-06T02:00:00.000Z",
 		"expiresAt": "2026-11-12T12:00:00.000Z",
 		"dismissOnLinkClick": true
-	}]
+	},
+	{
+		"id": "blakkiskili-2026-12",
+		"message": "Kiinnostaako juomisen seuranta? Bläkkiskili on Alkometriikan kehittäjien uusi palvelu, joka arvioi promilletasosi ja pitää kirjaa juomistasi. Kili toimii verkossa, Telegramissa ja Discordissa.",
+		"level": "info",
+		"link": {
+			"href": "https://blakkiskili.party/?from=alkometriikka",
+			"label": "Kokeile Bläkkiskiliä!"
+		},
+		"dismissible": true,
+		"startsAt": "2026-12-01T00:00:00.000Z",
+		"expiresAt": "2027-01-02T12:00:00.000Z",
+		"dismissOnLinkClick": true
+	}
+]
 }
