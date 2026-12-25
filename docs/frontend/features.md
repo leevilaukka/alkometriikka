@@ -319,9 +319,10 @@ Banners under the header, from two sources:
 - **Automatic stale-data warning** when `metadata.LastSynced` is over 24 hours old (the sync runs
   every 6 hours, so several runs have failed). A manual notice with `replacesStaleWarning: true`
   hides it, to explain an outage instead.
-- **Automatic cached-data notice** when the browser is offline, or the service worker served its
-  stored copy of `data.json` because the network was too slow or failed (see
-  [Offline support](app-structure.md#offline-support)). It gives the data's sync time and takes
+- **Automatic cached-data notice** when the browser is offline, or the page shows the service
+  worker's stored copy of `data.json` and newer data couldn't be loaded, or is still downloading
+  after 30 seconds (see [Offline support](app-structure.md#offline-support)). Before that neither
+  automatic notice shows, as the data is about to be replaced. It gives the data's sync time and takes
   the stale warning's place, since old data then says nothing about the sync.
 
 Clicking a manual notice's link dismisses it too, unless it sets `dismissOnLinkClick: false`.

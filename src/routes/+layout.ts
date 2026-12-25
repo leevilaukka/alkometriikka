@@ -7,7 +7,6 @@ import { Kaljakori } from '$lib/alko';
 import { EMPTY_AVAILABILITY, LazyAvailability } from '$lib/alko/availability.svelte';
 import { personalInfo } from '$lib/global.svelte';
 import { dev } from '$app/env';
-import { isCachedResponse } from '$lib/utils/app/offline';
 import { watchLoadedData } from '$lib/utils/app/pwa.svelte';
 import { STUB_DATA_ID } from '$lib/utils/app/seo';
 
@@ -37,18 +36,20 @@ async function fetchAlkoPriceList({ fetch }: { fetch: Fetch }) {
 	// A page with a preview from its stub renders without the price list, so its own code and
 	// photo go first on a slow connection; every other page waits for the list
 	const hasPreview = document.getElementById(STUB_DATA_ID) !== null;
-	const req = await fetch(getDatasetURL(), { priority: hasPreview ? 'low' : 'auto' });
+	const req = await fetch(getDatasetURL(), {
+		priority: hasPreview ? 'low' : 'auto',
+		// A tab the browser restores otherwise takes the file from the HTTP cache however old it is
+		cache: 'no-cache'
+	});
 	if (!req.ok) {
 		throw new Error(`Hinnaston lataaminen epäonnistui: ${req.status} ${req.statusText}`);
 	}
 	watchLoadedData(getDatasetURL(), req);
-	const text = await req.text();
-	return { text, cached: isCachedResponse(req) };
+	return req.text();
 }
 
 async function getDataset({ fetch }: { fetch: Fetch }) {
-	const { text, cached } = await fetchAlkoPriceList({ fetch });
-	return { dataset: parseDataset(text), cached };
+	return parseDataset(await fetchAlkoPriceList({ fetch }));
 }
 
 /** Null when the file can't be loaded */
@@ -111,7 +112,7 @@ async function getData({ fetch }: { fetch: Fetch }) {
 	const availabilityRequest = fetch(getAvailabilityURL(), { priority: 'low' });
 	availabilityRequest.catch(() => {}); // handled in readAvailability
 
-	const { dataset, cached } = await getDataset({ fetch });
+	const dataset = await getDataset({ fetch });
 	await yieldToMain();
 	const kaljakori = new Kaljakori(dataset.table, personalInfo, undefined, dataset.index);
 	// Only these are needed from here on; nothing below may refer to `dataset`, so its table of
@@ -144,8 +145,6 @@ async function getData({ fetch }: { fetch: Fetch }) {
 	return {
 		dataset: { metadata },
 		kaljakori,
-		/** The service worker's stored copy of data.json, served while offline or on a slow connection */
-		cached,
 		/** Empty until availability.json has loaded; reactive in templates and deriveds. */
 		get availability() {
 			return availability.current;

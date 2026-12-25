@@ -42,8 +42,10 @@
 		visibleNotices,
 		type Notice
 	} from '$lib/utils/app/notices';
+	import type { DataStatus } from '$lib/utils/app/pwa.svelte';
 
-	const { lastSynced, cached = false }: { lastSynced?: string; cached?: boolean } = $props();
+	const { lastSynced, dataStatus = 'current' }: { lastSynced?: string; dataStatus?: DataStatus } =
+		$props();
 
 	let notices = $state<Notice[]>([]);
 	let dismissed = $state(new Set(LocalStorageManager.getItem(LocalStorageKeys.DismissedNotices)));
@@ -58,7 +60,9 @@
 	const cachedMessage = $derived.by(() => {
 		const updated = lastSyncedLabel ? ` (päivitetty ${lastSyncedLabel})` : '';
 		if (!online) return `Ei verkkoyhteyttä. Näytetään tallennetut tiedot${updated}.`;
-		if (cached)
+		if (dataStatus === 'outdated')
+			return 'Uudemmat tiedot on ladattu. Ne tulevat näkyviin, kun päivität sivun tai siirryt toiselle sivulle.';
+		if (dataStatus === 'unreachable')
 			return `Uusimpia tietoja ei saatu ladattua, joten näytetään tallennetut tiedot${updated}.`;
 		return undefined;
 	});
@@ -70,7 +74,8 @@
 			now: Date.now(),
 			params: landingParams,
 			staleMessage: `Alkon tietoja ei ole saatu päivitettyä ${lastSyncedLabel} jälkeen. Hinnat ja saatavuus voivat olla vanhentuneita.`,
-			cachedMessage
+			cachedMessage,
+			checking: dataStatus === 'checking'
 		})
 	);
 

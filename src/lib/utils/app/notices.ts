@@ -139,7 +139,8 @@ export function isDataStale(lastSynced: string | undefined, now: number): boolea
  * includes the sync time, so dismissing it only lasts until the data changes.
  *
  * A `cachedMessage` (offline, or showing stored data) takes the stale warning's place: old data
- * then says nothing about the sync, and the message already gives the data's age.
+ * then says nothing about the sync, and the message already gives the data's age. While `checking`
+ * for newer data neither shows, as the data on the page is about to be replaced.
  */
 export function visibleNotices(
 	notices: Notice[],
@@ -149,6 +150,7 @@ export function visibleNotices(
 		now,
 		staleMessage,
 		cachedMessage,
+		checking = false,
 		params = new URLSearchParams()
 	}: {
 		lastSynced?: string;
@@ -156,6 +158,7 @@ export function visibleNotices(
 		now: number;
 		staleMessage: string;
 		cachedMessage?: string;
+		checking?: boolean;
 		/** The params the visitor landed with, for notices aimed at a campaign link. */
 		params?: URLSearchParams;
 	}
@@ -178,6 +181,7 @@ export function visibleNotices(
 		}
 		return visible;
 	}
+	if (checking) return visible;
 	const staleId = `${STALE_NOTICE_ID}:${lastSynced}`;
 	if (
 		isDataStale(lastSynced, now) &&

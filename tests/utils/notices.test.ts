@@ -226,6 +226,18 @@ describe('visibleNotices', () => {
 			`cached-data:${staleSync}`
 		]);
 	});
+
+	it('shows no stale warning while checking for newer data', () => {
+		const options = { ...base, lastSynced: staleSync, checking: true };
+		expect(visibleNotices([notice()], options).map((n) => n.id)).toEqual(['n1']);
+	});
+
+	it('still says the visitor is offline while checking for newer data', () => {
+		const options = { ...base, lastSynced: staleSync, checking: true };
+		expect(
+			visibleNotices([], { ...options, cachedMessage: 'Ei verkkoyhteyttä' }).map((n) => n.id)
+		).toEqual([`cached-data:${staleSync}`]);
+	});
 });
 
 describe('notices.json', () => {

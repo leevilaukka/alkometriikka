@@ -3,7 +3,7 @@ import { updated } from '$app/state';
 import { sendAnalyticsEvent } from '$lib/utils/app/analytics';
 import { LocalStorageKeys } from '$lib/utils/constants/app';
 import { LocalStorageManager } from '$lib/utils/app/storage';
-import { isNewerFile } from '$lib/utils/app/offline';
+import { AWAIT_NETWORK_HEADER, isCachedResponse, isNewerFile } from '$lib/utils/app/offline';
 
 /** Chrome's install prompt event, which TypeScript's DOM types don't include */
 interface BeforeInstallPromptEvent extends Event {
@@ -114,7 +114,7 @@ const UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 let lastUpdateCheck = Date.now();
 let controlled = !!navigator.serviceWorker?.controller;
-/** A new deploy's service worker took over while this page was open, and this page is older than it */
+/** This page is older than a new deploy whose service worker took over, or than the stored price list */
 let updateReady = false;
 
 // An installed app can stay open in the background for days, and the browser only checks for a
@@ -135,7 +135,7 @@ navigator.serviceWorker?.addEventListener('controllerchange', () => {
 	// after loading it), and then a full reload would be wasted, so compare versions first
 	if (controlled)
 		updated.check().then(
-			(outdated) => (updateReady = outdated),
+			(outdated) => (updateReady ||= outdated),
 			() => {}
 		);
 	controlled = true;
@@ -144,38 +144,139 @@ navigator.serviceWorker?.addEventListener('controllerchange', () => {
 /** How long the app has to be out of view before coming back checks for newer data */
 const DATA_CHECK_AFTER_HIDDEN_MS = 30 * 60 * 1000;
 
-/** The price list this page loaded, and its `Last-Modified` then */
-let loadedData: { url: string; lastModified: string | null } | undefined;
+/** Waits before trying again to reach the server; the connection is often not up yet right after waking a phone */
+const DATA_RETRY_DELAYS_MS = [2000, 8000];
+
+/** How long the stored copy may be shown without a notice while newer data is still downloading */
+const DATA_NOTICE_AFTER_MS = 30 * 1000;
+
+const DATA_RELOAD_KEY = 'data_reloaded_for';
+
+/**
+ * How the price list on the page compares to the server's:
+ * - `current`: the newest there was when last checked
+ * - `checking`: may be old, and newer data is being looked for
+ * - `outdated`: newer data has been downloaded, and shows on the next page load
+ * - `unreachable`: a stored copy, and newer data couldn't be loaded
+ */
+export type DataStatus = 'current' | 'checking' | 'outdated' | 'unreachable';
+
+let dataStatus = $state<DataStatus>('current');
+
+export const priceListData = {
+	get status() {
+		return dataStatus;
+	}
+};
+
+/** The price list this page loaded, its `Last-Modified` then, and whether it was the stored copy */
+let loadedData: { url: string; lastModified: string | null; cached: boolean } | undefined;
 let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : undefined;
+let checkingData = false;
+
+/** The visitor has done something since opening or returning to the app, so a reload would interrupt */
+let interacted = false;
+for (const type of ['pointerdown', 'keydown', 'wheel'])
+	addEventListener(type, () => (interacted = true), { capture: true, passive: true });
+
+/** The server's `Last-Modified` for the price list. Throws when the server can't be reached */
+async function fetchLastModified(url: string, init: RequestInit) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			const response = await fetch(url, { ...init, cache: 'no-cache' });
+			if (!response.ok || isCachedResponse(response)) throw new Error(`${response.status}`);
+			return response.headers.get('last-modified');
+		} catch (error) {
+			if (attempt >= DATA_RETRY_DELAYS_MS.length) throw error;
+			await new Promise((resolve) => setTimeout(resolve, DATA_RETRY_DELAYS_MS[attempt]));
+		}
+	}
+}
+
+/**
+ * True the first time it's asked about a version of the price list, so one that can't be stored
+ * (a full disk) doesn't reload the page over and over
+ */
+function firstReloadFor(lastModified: string) {
+	try {
+		if (sessionStorage.getItem(DATA_RELOAD_KEY) === lastModified) return false;
+		sessionStorage.setItem(DATA_RELOAD_KEY, lastModified);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Looks for newer data than the page loaded, and reloads to show it unless the visitor is already
+ * using the page; then it shows on the next in-app navigation.
+ */
+async function checkForNewData() {
+	const data = loadedData;
+	if (!data || checkingData) return;
+	checkingData = true;
+	dataStatus = 'checking';
+	const noticeTimer = setTimeout(() => {
+		dataStatus = data.cached ? 'unreachable' : 'current';
+	}, DATA_NOTICE_AFTER_MS);
+	try {
+		// A stored copy is shown because the download was slow, so this waits for that download to
+		// finish. Otherwise a HEAD request tells whether the file changed, without downloading it
+		const latest = await fetchLastModified(
+			data.url,
+			data.cached ? { headers: { [AWAIT_NETWORK_HEADER]: 'true' } } : { method: 'HEAD' }
+		);
+		if (!isNewerFile(data.lastModified, latest)) {
+			data.cached = false;
+			dataStatus = 'current';
+		} else if (!interacted && (!data.cached || firstReloadFor(latest!))) {
+			location.reload();
+		} else {
+			updateReady = true;
+			dataStatus = 'outdated';
+		}
+	} catch {
+		dataStatus = data.cached ? 'unreachable' : 'current';
+	} finally {
+		clearTimeout(noticeTimer);
+		checkingData = false;
+	}
+}
 
 // The price list loads once per page load, and a data sync doesn't change the app's version, so
 // an app left open in the background keeps the data it opened with until the stale-data warning
-// shows, though newer data is out. Coming back after a while asks the server whether the file
-// changed, a HEAD request without the download, and reloads if it did, as a relaunch would
+// shows, though newer data is out. Coming back after a while checks for it
 document.addEventListener('visibilitychange', () => {
 	if (document.visibilityState === 'hidden') {
 		hiddenAt = Date.now();
 		return;
 	}
-	const data = loadedData;
-	if (!data || hiddenAt === undefined || Date.now() - hiddenAt < DATA_CHECK_AFTER_HIDDEN_MS) return;
+	const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
 	hiddenAt = undefined;
-	fetch(data.url, { method: 'HEAD', cache: 'no-cache' })
-		.then((response) => {
-			if (response.ok && isNewerFile(data.lastModified, response.headers.get('last-modified')))
-				location.reload();
-		})
-		.catch(() => {});
+	if (away >= DATA_CHECK_AFTER_HIDDEN_MS) {
+		interacted = false;
+		checkForNewData();
+	} else if (dataStatus === 'unreachable') checkForNewData();
 });
 
-/** Records the price list the page loaded, for the check above */
+addEventListener('online', () => {
+	if (dataStatus === 'unreachable') checkForNewData();
+});
+
+/** Records the price list the page loaded, and looks for newer data if it was the stored copy */
 export function watchLoadedData(url: string, response: Response) {
-	loadedData = { url, lastModified: response.headers.get('last-modified') };
+	loadedData = {
+		url,
+		lastModified: response.headers.get('last-modified'),
+		cached: isCachedResponse(response)
+	};
+	if (loadedData.cached) checkForNewData();
 }
 
 /**
  * Turns the next in-app navigation into a full page load once a new deploy has taken over, so the
- * page runs the new code instead of asking for old code files the deploy removed. Back/forward is
+ * page runs the new code instead of asking for old code files the deploy removed, or once newer
+ * data has been downloaded. Back/forward is
  * left alone, since cancelling it would rewrite history.
  */
 export function loadUpdateOnNavigate({ to, type, willUnload, cancel }: BeforeNavigate) {

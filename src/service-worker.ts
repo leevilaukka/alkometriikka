@@ -5,7 +5,7 @@
 
 import { base, build, files, version } from '$service-worker';
 // Relative, since SvelteKit's tsconfig (and its $lib alias) leaves the service worker out
-import { CACHED_RESPONSE_HEADER } from './lib/utils/app/offline';
+import { AWAIT_NETWORK_HEADER, CACHED_RESPONSE_HEADER } from './lib/utils/app/offline';
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
@@ -88,25 +88,51 @@ function markCached(response: Response) {
 	});
 }
 
+/** Runtime JSON being downloaded, by URL */
+const downloads = new Map<string, Promise<Response>>();
+
 /**
- * Network first, but when a stored copy exists, waits at most {@link DATA_TIMEOUT_MS} for the
- * download before showing that instead. The download carries on in the background, so the next
- * load gets fresh data.
+ * Downloads and stores a runtime JSON file. Settles once the whole body is stored, so a slow
+ * download counts against the timeout too. Storing fails when the connection drops mid-download,
+ * and the body is then broken, so that counts as a failed download. A full disk doesn't: the fresh
+ * copy is still fine to use.
  */
-async function networkFirst(event: FetchEvent) {
-	const cache = await caches.open(DATA_CACHE);
-	const cached = await cache.match(event.request);
-	// Settles once the whole body is stored, so a slow download counts against the timeout too.
-	// Storing fails when the connection drops mid-download, and the body is then broken, so that
-	// counts as a failed download. A full disk doesn't: the fresh copy is still fine to use
-	const fresh = fetch(event.request).then(async (response) => {
+function download({ request }: FetchEvent, cache: Cache) {
+	// Revalidated, as a tab the browser restores otherwise takes the file from the HTTP cache
+	// however old it is
+	const fresh = fetch(request, { cache: 'no-cache' }).then(async (response) => {
 		if (response.ok) {
-			await cache.put(event.request, response.clone()).catch((error) => {
+			await cache.put(request, response.clone()).catch((error) => {
 				if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) throw error;
 			});
 		}
 		return response;
 	});
+	downloads.set(request.url, fresh);
+	const done = () => {
+		if (downloads.get(request.url) === fresh) downloads.delete(request.url);
+	};
+	fresh.then(done, done);
+	return fresh;
+}
+
+/** Answers with the headers of the file on the server once it's stored, see {@link AWAIT_NETWORK_HEADER} */
+async function awaitNetwork(event: FetchEvent) {
+	const cache = await caches.open(DATA_CACHE);
+	const { status, statusText, headers } = await (downloads.get(event.request.url) ??
+		download(event, cache));
+	return new Response(null, { status, statusText, headers });
+}
+
+/**
+ * Network first, but when a stored copy exists, waits at most {@link DATA_TIMEOUT_MS} for the
+ * download before showing that instead. The download carries on in the background, and the app
+ * asks for its outcome with {@link AWAIT_NETWORK_HEADER}.
+ */
+async function networkFirst(event: FetchEvent) {
+	const cache = await caches.open(DATA_CACHE);
+	const cached = await cache.match(event.request);
+	const fresh = download(event, cache);
 	if (!cached) return fresh;
 
 	event.waitUntil(fresh.catch(() => {}));
@@ -152,6 +178,8 @@ sw.addEventListener('fetch', (event) => {
 	} else if (url.pathname.endsWith('.json') && !url.pathname.startsWith(`${base}/_app/`)) {
 		// data.json, availability.json, notices.json and the Daily files: try for fresh data,
 		// and fall back to the last copy that loaded when offline or slow
-		event.respondWith(networkFirst(event));
+		event.respondWith(
+			request.headers.has(AWAIT_NETWORK_HEADER) ? awaitNetwork(event) : networkFirst(event)
+		);
 	}
 });

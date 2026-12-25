@@ -122,10 +122,17 @@ doesn't sit on a blank screen.
 
 Runtime JSON is fetched fresh, but once a stored copy exists the worker waits at most 5 seconds
 (`DATA_TIMEOUT_MS`) for the whole file before serving that copy instead. The download carries on
-in the background, so the next load gets fresh data. A download cut off midway also falls back to
-the stored copy. Responses from the stored copy carry an `x-alkometriikka-cached` header
-(`src/lib/utils/app/offline.ts`); `+layout.ts` exposes it for `data.json` as `alko.cached`, which
-[the notice banner](features.md#site-notices) uses.
+in the background. A download cut off midway also falls back to the stored copy. Requests use
+`cache: 'no-cache'`, since a tab the browser restores otherwise takes the file from the HTTP cache
+however old it is.
+
+Responses from the stored copy carry an `x-alkometriikka-cached` header
+(`src/lib/utils/app/offline.ts`). When `data.json` has it, `pwa.svelte.ts` asks for the file again
+with an `x-alkometriikka-await-network` header, which makes the worker answer only once the
+download already under way has finished, trying again after 2 and 8 seconds if it failed. If the
+file turns out newer (by `Last-Modified`), the page reloads to show it, or, when the visitor has
+already started using the page, shows it on the next in-app link. `priceListData.status` tells
+[the notice banner](features.md#site-notices) how it's going.
 
 SvelteKit's generated tsconfig leaves the service worker out (it needs the `webworker` libs), so
 it imports from `src/lib` with relative paths, and `bun run check` doesn't type-check it.
@@ -157,8 +164,8 @@ Product photos from `images.alko.fi` aren't handled: they are sent with a one-ye
   load, so the page doesn't keep running old code that asks for removed `_app` files.
 - **New data while open**: data syncs don't change the app's version, so the check above misses
   them, and the price list loads once per page load. Coming back into view after at least 30
-  minutes away (`DATA_CHECK_AFTER_HIDDEN_MS`) sends a HEAD request for `data.json` and reloads the
-  page if its `Last-Modified` is later than the loaded copy's. Otherwise an app left open would
+  minutes away (`DATA_CHECK_AFTER_HIDDEN_MS`) sends a HEAD request for `data.json` and, if its
+  `Last-Modified` is later than the loaded copy's, reloads the page as above. Otherwise an app left open would
   show the stale-data warning although CI has published newer data.
 - **iOS launch screens**: iOS ignores the manifest's splash and needs an `apple-touch-startup-image`
   per screen size, orientation and colour scheme. `bun run pwa:splash`

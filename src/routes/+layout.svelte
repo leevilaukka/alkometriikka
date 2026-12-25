@@ -54,7 +54,7 @@
 	} from '$lib/utils/app/nav';
 	import { sendAnalyticsEvent } from '$lib/utils/app/analytics';
 	import { showToast } from '$lib/utils/app/toast.svelte';
-	import { loadUpdateOnNavigate } from '$lib/utils/app/pwa.svelte';
+	import { loadUpdateOnNavigate, priceListData } from '$lib/utils/app/pwa.svelte';
 	import { loadFlags } from '$lib/utils/flags/flags.svelte';
 	import { resolvePreferredStore } from '$lib/utils/catalog/availability';
 	import { watchStatuses } from '$lib/utils/user/watchlist';
@@ -516,7 +516,10 @@
 		</header>
 		{#if alko}
 			<ErrorBoundary name="notice_banner">
-				<NoticeBanner lastSynced={alko.dataset.metadata.LastSynced} cached={alko.cached} />
+				<NoticeBanner
+					lastSynced={alko.dataset.metadata.LastSynced}
+					dataStatus={priceListData.status}
+				/>
 			</ErrorBoundary>
 		{:else if loadError}
 			<div

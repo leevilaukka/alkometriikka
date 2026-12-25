@@ -4,6 +4,13 @@
  */
 export const CACHED_RESPONSE_HEADER = 'x-alkometriikka-cached';
 
+/**
+ * Sent by the app to have the service worker wait for the network however long it takes, joining a
+ * download already under way, instead of serving its stored copy. The answer has headers only: by
+ * then the file itself is stored for the next page load.
+ */
+export const AWAIT_NETWORK_HEADER = 'x-alkometriikka-await-network';
+
 export function isCachedResponse(response: Response) {
 	return response.headers.get(CACHED_RESPONSE_HEADER) === 'true';
 }
