@@ -12,19 +12,31 @@ bun install
 bun run dev
 ```
 
-`bun run dev` first runs the data sync against Alko's API in dev mode
-(`scripts/data/index.ts --dev`, verbose), writing `static/data.json`, `static/hashes.json` and
-`static/availability.json`, then starts Vite on all interfaces. The first sync with no existing
-`static/data.json` fetches details for every product and takes a while.
+`bun run dev` does three things:
 
-To skip the sync and reuse the files already in `static/`:
+1. **Seed**: `scripts/data/seed.ts --dev` downloads the live dataset (`data.json`,
+   `data-removed.json`, `data/hashes.json` and `availability.json`) into `static/`, replacing the
+   local one unless that was synced later. If the site can't be reached, the local files are kept.
+2. **Sync**: `scripts/data/index.ts --dev` (verbose) fetches what has changed at Alko since, as the
+   scheduled sync does. Without a dataset to start from, it fetches details for every product and
+   takes a while.
+3. Starts Vite on all interfaces.
+
+To skip both and reuse the files already in `static/`:
 
 ```sh
 bun run dev:no-sync
 ```
 
-If you don't want to sync at all, download the live files once and put them in `static/`:
-`https://alkometriikka.fi/data.json` and `https://alkometriikka.fi/availability.json`.
+To use the live data as it is, without calling Alko's API, run `bun run seed` before that.
+
+To skip only the seed and sync everything from Alko on top of your own local dataset:
+
+```sh
+bun run dev:full-sync
+```
+
+Delete `static/data.json` first to fetch every product from scratch.
 
 ### Daily game locally
 
@@ -38,13 +50,15 @@ bun run daily --dev
 
 | Script                                    | What it runs                                                                    |
 | ----------------------------------------- | ------------------------------------------------------------------------------- |
-| `dev`                                     | Sync in dev mode, then `vite dev --host`                                        |
+| `dev`                                     | `seed`, sync in dev mode, then `vite dev --host`                                |
+| `dev:full-sync`                           | The same without `seed`: syncs on top of the local dataset                      |
 | `dev:no-sync`                             | `vite dev --host`                                                               |
 | `build`                                   | `vite build`, then product/category and static/store prerendering into `build/` |
 | `preview`                                 | `vite preview` of the build                                                     |
 | `check` / `check:watch`                   | `svelte-kit sync` + `svelte-check`                                              |
 | `test`                                    | `bun test`                                                                      |
 | `format` / `lint`                         | Prettier write / check                                                          |
+| `seed`                                    | Download the live dataset into `static/`                                        |
 | `sync`                                    | `scripts/data/index.ts` (add `--dev` to use `static/`)                          |
 | `migrate`                                 | One-off legacy XLSX dataset migration (`scripts/data/migrate.ts`)               |
 | `daily`                                   | Bake Daily manifests and archive finished days                                  |

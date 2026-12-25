@@ -13,7 +13,7 @@
  * changed forever. Bump `HASH_VERSION` when the hashing logic changes; the sync
  * persists the matching version so rehash becomes a no-op again.
  *
- * The fetch-data workflow runs this on the seeded dataset right before the sync,
+ * The fetch-data workflow and `seed.ts` run this on the seeded dataset right before the sync,
  * so the first run after a hashing change degrades gracefully to only re-fetching
  * products whose data actually differs.
  *
@@ -33,7 +33,7 @@ import type { MigratedProduct } from './types.ts';
 import { isMigratedProduct } from './guards.ts';
 import { DATA_PATH, HASHES_PATH, readDataset, writeDataset } from './dataset-file.ts';
 
-async function rehash(): Promise<void> {
+export async function rehash(): Promise<void> {
 	// Hashes are kept in a separate file; readDataset merges them back in
 	const data = await readDataset(DATA_PATH, HASHES_PATH);
 	if (!data) {
@@ -83,7 +83,9 @@ async function rehash(): Promise<void> {
 	);
 }
 
-rehash().catch((err) => {
-	console.error('Error during rehash:', err);
-	process.exit(1);
-});
+if (import.meta.main) {
+	rehash().catch((err) => {
+		console.error('Error during rehash:', err);
+		process.exit(1);
+	});
+}

@@ -109,6 +109,12 @@ Start the development server:
 bun run dev
 ```
 
+This starts from the live dataset and fetches only what has changed at Alko since. To sync on top of your own local dataset instead:
+
+```sh
+bun run dev:full-sync
+```
+
 For development without running the data synchronization step:
 
 ```sh
