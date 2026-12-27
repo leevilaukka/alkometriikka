@@ -17,13 +17,28 @@
 			"id": "95ab49fce0544eb9a77ebe236f716a32"
 		}
 	],
+	"durable_objects": {
+		"bindings": [
+			// The day's count of barcode lookups that reach Alko, from every IP together
+			{
+				"name": "LOOKUP_BUDGET",
+				"class_name": "LookupBudget"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": ["LookupBudget"]
+		}
+	],
 	"ratelimits": [
 		// Lookups that reach Alko, per IP
 		{
 			"name": "LOOKUP_LIMITER",
 			"namespace_id": "1001",
 			"simple": {
-				"limit": 30,
+				"limit": 10,
 				"period": 60
 			}
 		},

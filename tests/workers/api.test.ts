@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime } from 'bun:test';
-import worker, { type Env, type GtinEntry } from '../../workers/api/src/index';
+import worker, { LookupBudget, type Env, type GtinEntry } from '../../workers/api/src/index';
 import { isValidGtin } from '../../src/lib/utils/catalog/gtin';
 
 const JAMESON = '5011007017965';
@@ -38,11 +38,33 @@ function env(kv = memoryKV(), overrides: Partial<Env> = {}): Env {
 	return { GTIN: kv, ALKO_API_KEY: 'app-key', EXPORT_TOKEN: 'secret', ...overrides } as Env;
 }
 
+/** The LOOKUP_BUDGET binding with one LookupBudget on in-memory storage */
+function memoryBudget(used?: { day: string; count: number }) {
+	const storage = new Map<string, unknown>(used ? [['used', used]] : []);
+	const object = new LookupBudget({
+		storage: {
+			get: async <T>(key: string) => storage.get(key) as T | undefined,
+			put: async (key: string, value: unknown) => void storage.set(key, value)
+		}
+	});
+	return {
+		storage,
+		idFromName: (name: string) => name,
+		get: () => ({ fetch: () => object.fetch() })
+	};
+}
+
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (promise: Promise<unknown>) => void pending.push(promise) };
 
+const BROWSER = 'Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0';
+
+/** A request from the site in a browser, unless `headers` says otherwise */
 function get(path: string, headers: Record<string, string> = {}, e = env()) {
-	return worker.fetch(new Request(`https://api.alkometriikka.fi${path}`, { headers }), e, ctx);
+	const request = new Request(`https://api.alkometriikka.fi${path}`, {
+		headers: { 'User-Agent': BROWSER, Origin: 'https://alkometriikka.fi', ...headers }
+	});
+	return worker.fetch(request, e, ctx);
 }
 
 const realFetch = globalThis.fetch;
@@ -143,6 +165,144 @@ describe('GET /gtin/{ean}', () => {
 		);
 		expect(response.status).toBe(429);
 		expect(alko).not.toHaveBeenCalled();
+	});
+
+	describe('daily budget', () => {
+		const NOON = new Date('2026-12-28T12:00:00.000Z');
+		beforeEach(() => void setSystemTime(NOON));
+		afterEach(() => void setSystemTime());
+
+		it('stops new barcodes when used up, but still answers stored ones', async () => {
+			const budget = memoryBudget({ day: '2026-12-28', count: LookupBudget.PER_DAY - 1 });
+			const e = env(memoryKV(), { LOOKUP_BUDGET: budget });
+			expect((await get(`/gtin/${JAMESON}`, {}, e)).status).toBe(200);
+
+			const over = await get('/gtin/6412700709703', {}, e);
+			expect(over.status).toBe(429);
+			expect(await over.json()).toMatchObject({ error: 'daily_limit' });
+			expect((await get(`/gtin/${JAMESON}`, {}, e)).status).toBe(200);
+			expect(alko).toHaveBeenCalledTimes(1);
+		});
+
+		it('starts again on the next UTC day', async () => {
+			const budget = memoryBudget({ day: '2026-12-27', count: LookupBudget.PER_DAY });
+			const e = env(memoryKV(), { LOOKUP_BUDGET: budget });
+			expect((await get(`/gtin/${JAMESON}`, {}, e)).status).toBe(200);
+			expect(budget.storage.get('used')).toEqual({ day: '2026-12-28', count: 1 });
+		});
+
+		it('skips rechecks of old mappings when used up', async () => {
+			const kv = memoryKV({ [JAMESON]: { id: '928201', seenAt: '2025-01-01T00:00:00.000Z' } });
+			const budget = memoryBudget({ day: '2026-12-28', count: LookupBudget.PER_DAY });
+			const response = await get(`/gtin/${JAMESON}`, {}, env(kv, { LOOKUP_BUDGET: budget }));
+			expect(await response.json()).toEqual({ id: '928201' });
+			await Promise.all(pending.splice(0));
+			expect(alko).not.toHaveBeenCalled();
+		});
+
+		it('does not stop scans when the counter fails', async () => {
+			const broken = {
+				idFromName: (name: string) => name,
+				get: () => ({
+					fetch: async (): Promise<Response> => {
+						throw new Error('Durable Object is overloaded');
+					}
+				})
+			};
+			const response = await get(
+				`/gtin/${JAMESON}`,
+				{},
+				env(memoryKV(), { LOOKUP_BUDGET: broken })
+			);
+			expect(response.status).toBe(200);
+		});
+	});
+});
+
+describe('scripts', () => {
+	const SCRIPTS = [
+		'WineGuideCheck/1.0 (personal catalogue check)',
+		'curl/8.14.1',
+		'python-requests/2.28.1',
+		'Python-urllib/3.9',
+		'node',
+		'',
+		'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36',
+		'Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.1'
+	];
+	const BROWSERS = [
+		BROWSER,
+		'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1',
+		'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/31.0 Chrome/148.0.0.0 Mobile Safari/537.36',
+		'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/159.0.8154.58 Safari/537.36'
+	];
+	const stored = () =>
+		env(memoryKV({ [JAMESON]: { id: '200047', seenAt: new Date().toISOString() } }));
+
+	it.each(SCRIPTS)('asks "%s" to get in touch, even for a stored barcode', async (agent) => {
+		for (const path of [`/gtin/${JAMESON}`, '/availability/100151']) {
+			const response = await get(path, { 'User-Agent': agent }, stored());
+			expect(response.status).toBe(429);
+			const body = (await response.json()) as { error: string; message: string };
+			expect(body.error).toBe('scripted_client');
+			expect(body.message).toContain('contact@alkometriikka.fi');
+		}
+		expect(alko).not.toHaveBeenCalled();
+	});
+
+	it.each(BROWSERS)('answers "%s"', async (agent) => {
+		const response = await get(`/gtin/${JAMESON}`, { 'User-Agent': agent }, stored());
+		expect(response.status).toBe(200);
+	});
+
+	it.each([
+		'',
+		'null',
+		'https://example.com',
+		'http://alkometriikka.fi',
+		'https://alkometriikka.fi.example.com',
+		'https://notalkometriikka.fi',
+		'https://other.alkometriikka.fi',
+		'http://preview.alkometriikka.fi',
+		'http://localhost.example.com'
+	])('refuses a browser with the origin "%s"', async (origin) => {
+		for (const path of [`/gtin/${JAMESON}`, '/availability/100151']) {
+			const response = await get(path, { Origin: origin }, stored());
+			expect(response.status).toBe(429);
+			expect(await response.json()).toMatchObject({
+				error: 'foreign_origin',
+				message: expect.stringContaining('contact@alkometriikka.fi')
+			});
+		}
+		expect(alko).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		'https://alkometriikka.fi',
+		'https://preview.alkometriikka.fi',
+		'http://localhost:5173',
+		'http://localhost'
+	])('answers the origin "%s"', async (origin) => {
+		const response = await get(`/gtin/${JAMESON}`, { Origin: origin }, stored());
+		expect(response.status).toBe(200);
+	});
+
+	it('lets the sync export with its token and no origin', async () => {
+		const headers = { 'User-Agent': 'Bun/1.5.0', Origin: '', Authorization: 'Bearer secret' };
+		expect((await get('/gtin/export', headers, stored())).status).toBe(200);
+	});
+
+	it('gives one that pretends to be a browser the same message at the rate limit', async () => {
+		const limiter = { limit: async () => ({ success: false }) };
+		const limited = env(memoryKV(), { LOOKUP_LIMITER: limiter, AVAILABILITY_LIMITER: limiter });
+		for (const path of [`/gtin/${JAMESON}`, '/availability/100151']) {
+			const response = await get(path, {}, limited);
+			expect(response.status).toBe(429);
+			expect(await response.json()).toMatchObject({
+				error: 'rate_limited',
+				message: expect.stringContaining('contact@alkometriikka.fi')
+			});
+		}
 	});
 });
 

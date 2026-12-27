@@ -53,27 +53,48 @@ sequenceDiagram
 
 ## Endpoints
 
-| Endpoint                 | Auth                                   | Answer                                                                                                                                     |
-| ------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /gtin/{ean}`        | none, rate limited                     | `200 { id }`, `404` if Alko doesn't know it, `400` for an invalid code (length or check digit), `429` over the limit, `502` if Alko failed |
-| `GET /gtin/export`       | `Authorization: Bearer <EXPORT_TOKEN>` | `200 { entries: [{ ean, id, seenAt }] }`, every stored barcode                                                                             |
-| `GET /availability/{id}` | none, rate limited                     | `200 { fetchedAt, counts: { storeId: count } }`, `400` for an invalid product number, `429` over the limit, `502` if Alko failed           |
+| Endpoint                 | Auth                                   | Answer                                                                                                                                   |
+| ------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /gtin/{ean}`        | none, rate limited                     | `200 { id }`, `404` if Alko doesn't know it, `400` for an invalid code (length or check digit), `429` over a limit, `502` if Alko failed |
+| `GET /gtin/export`       | `Authorization: Bearer <EXPORT_TOKEN>` | `200 { entries: [{ ean, id, seenAt }] }`, every stored barcode                                                                           |
+| `GET /availability/{id}` | none, rate limited                     | `200 { fetchedAt, counts: { storeId: count } }`, `400` for an invalid product number, `429` over the limit, `502` if Alko failed         |
 
 - Lookups send `Access-Control-Allow-Origin: *`. A product number is public, so CORS doesn't need
-  to guard anything. The rate limit is what protects Alko from being scraped through us.
+  to guard anything. The limits below are what protect Alko from being scraped through us.
 - Only the product number goes back to the browser, never the rest of Alko's payload.
 - Found answers are cacheable for a day. A barcode Alko doesn't know is kept in the edge cache
   for a day (not in KV), so repeated scans of it don't reach Alko.
 - A mapping older than 90 days is checked with Alko again in the background (`ctx.waitUntil`),
-  in case the product was renumbered. The stored answer is returned meanwhile.
+  in case the product was renumbered. The stored answer is returned meanwhile. Rechecks count
+  towards the daily budget and are skipped when it's used up.
 
 ## Storage and limits
 
 - **KV namespace `GTIN`**: key `gtin:{ean}`, value the product number, metadata `{ id, seenAt }`.
   The metadata is what `/gtin/export` reads, as a KV listing returns it without one read per key.
   Only new barcodes are written, so the free tier's 1,000 writes a day is plenty.
-- **Rate limit `LOOKUP_LIMITER`**: 30 lookups a minute per IP. It only counts lookups that would
+- **Rate limit `LOOKUP_LIMITER`**: 10 lookups a minute per IP. It only counts lookups that would
   reach Alko; stored ones are free.
+- **Daily budget `LOOKUP_BUDGET`**: 200 lookups per UTC day may reach Alko (`LookupBudget.PER_DAY`), all
+  IPs together. A single Durable Object (`LookupBudget`) keeps the count. Over it, a new barcode
+  answers `429 { error: "daily_limit" }` until midnight UTC, and stored ones still work. If the
+  counter itself fails, lookups go on without it.
+- **Scripts**: `/gtin/{ean}` and `/availability/{id}` answer `429 { error: "scripted_client" }` to
+  any `User-Agent` that isn't a browser's (curl, Python, Node, an empty one, headless Chrome), for
+  stored and cached answers too. `/gtin/export` is exempt, as the sync calls it from Bun. Search
+  engine crawlers call themselves browsers and pass, as they load the counts when they render
+  product pages. The check was added after a script looked up about 900 barcodes in an hour on
+  2026-12-27.
+- **Origin**: the same two endpoints answer `429 { error: "foreign_origin" }` unless `Origin` is
+  `https://alkometriikka.fi`, `https://preview.alkometriikka.fi` (every branch preview, as an
+  `Origin` has no path) or `http://localhost` (any port, for the dev server). Browsers send it
+  by themselves on requests from the site to the API, so the site does nothing for it. This stops
+  other websites from using the API in their visitors' browsers, and scripts that only fake the
+  `User-Agent`. **If the site moves to a new address, add it to `SITE_ORIGIN`.** A script can fake
+  the `Origin` too, so the limits above are still what protects Alko.
+- **Every `429` has a `message`** asking whoever runs the script to write to
+  contact@alkometriikka.fi, so one that pretends to be a browser gets it at the limits. The site
+  ignores the message.
 - Entries stay in KV after the sync has copied them, so the export is idempotent and a failed
   sync loses nothing.
 
@@ -185,4 +206,4 @@ bun run dev:no-sync
 `--local` simulates KV, the rate limiters and the edge cache, so nothing touches the deployed
 Worker's state, but requests do reach Alko's real endpoints. `/availability/{id}` needs no secrets;
 `/gtin/{ean}` needs `ALKO_API_KEY` in `workers/api/.dev.vars` (gitignored) to answer anything other
-than `502`. Remove `.env.development` (or the line) to use the production Worker again.
+than `502`. With curl, add `-A Mozilla/5.0 -H 'Origin: http://localhost'`, or it answers `429` as to any script. Remove `.env.development` (or the line) to use the production Worker again.

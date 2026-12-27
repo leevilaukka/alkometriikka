@@ -32,6 +32,16 @@ interface KVNamespace {
 interface RateLimit {
 	limit(options: { key: string }): Promise<{ success: boolean }>;
 }
+interface DurableObjectNamespace {
+	idFromName(name: string): unknown;
+	get(id: unknown): { fetch(url: string): Promise<Response> };
+}
+interface DurableObjectState {
+	storage: {
+		get<T>(key: string): Promise<T | undefined>;
+		put(key: string, value: unknown): Promise<void>;
+	};
+}
 interface ExecutionContext {
 	waitUntil(promise: Promise<unknown>): void;
 }
@@ -41,6 +51,8 @@ export interface Env {
 	GTIN: KVNamespace;
 	/** Per-IP limit on barcode lookups, so the Worker can't be used to scrape Alko through us */
 	LOOKUP_LIMITER?: RateLimit;
+	/** Counts the day's barcode lookups that reach Alko, from every IP together */
+	LOOKUP_BUDGET?: DurableObjectNamespace;
 	/** Per-IP limit on store availability requests that reach Alko */
 	AVAILABILITY_LIMITER?: RateLimit;
 	/** The key Alko's mobile app sends to mobile-api.alko.fi (secret) */
@@ -63,6 +75,20 @@ const RECHECK_AFTER_MS = 90 * 24 * 60 * 60 * 1000;
 /** How long a barcode Alko doesn't know stays answered from the edge cache */
 const MISS_TTL_S = 24 * 60 * 60;
 const UPSTREAM_TIMEOUT_MS = 8000;
+/** Every browser's User-Agent starts like this, and HTTP libraries' and command-line tools' don't */
+const BROWSER_AGENT = /^(Mozilla|Opera)\//;
+/** Tools whose User-Agent starts like a browser's */
+const AUTOMATION_AGENT = /HeadlessChrome|PhantomJS|PowerShell/i;
+/**
+ * The site, its branch previews (preview.alkometriikka.fi/<branch>) and the dev server on any port.
+ * An Origin has no path, so one entry covers every branch. Browsers send it on every request from a
+ * page to another host, and page scripts can't change it.
+ */
+const SITE_ORIGIN = /^(https:\/\/(preview\.)?alkometriikka\.fi|http:\/\/localhost(:\d+)?)$/;
+/** Sent with every 429, so whoever runs a script against the API knows whom to ask */
+const BULK_MESSAGE =
+	'This API is only for the alkometriikka.fi website. ' +
+	'Need its data in bulk? Please get in touch: contact@alkometriikka.fi';
 
 const ALKO_AVAILABILITY_URL = 'https://www.alko.fi/api/product-api/availability/';
 /** Alko's web API answers 403 without a browser User-Agent (same as REQUEST_HEADERS in the sync) */
@@ -99,6 +125,26 @@ function json(body: unknown, status = 200, cacheSeconds = 0): Response {
 			'Cache-Control': cacheSeconds > 0 ? `public, max-age=${cacheSeconds}` : 'no-store'
 		}
 	});
+}
+
+function tooMany(
+	error: 'scripted_client' | 'foreign_origin' | 'rate_limited' | 'daily_limit'
+): Response {
+	return json({ error, message: BULK_MESSAGE }, 429);
+}
+
+/**
+ * True when the client says it's something other than a browser. The site only calls the API from
+ * one, so anything else is a script. A script can claim to be a browser; the limits are for those.
+ */
+function isScript(request: Request): boolean {
+	const agent = request.headers.get('User-Agent') ?? '';
+	return !BROWSER_AGENT.test(agent) || AUTOMATION_AGENT.test(agent);
+}
+
+/** False for another website, a script that sends no Origin, and an address opened in a browser */
+function isFromSite(request: Request): boolean {
+	return SITE_ORIGIN.test(request.headers.get('Origin') ?? '');
 }
 
 type AlkoLookup = { found: true; id: string } | { found: false } | { error: string };
@@ -140,6 +186,53 @@ async function underLimit(limiter: RateLimit | undefined, request: Request): Pro
 	return (await limiter.limit({ key: ip })).success;
 }
 
+/**
+ * The day's count of barcode lookups that reached Alko. One instance serves every data centre and
+ * runs one request's storage calls at a time, so the count is exact. Answers 200 when the lookup
+ * fits in the day's budget and 429 when it doesn't.
+ */
+export class LookupBudget {
+	/**
+	 * Barcode lookups that may reach Alko per UTC day, all IPs together. Scans bring a handful of new
+	 * barcodes a day, so only bulk use gets here, and it stays well under KV's 1,000 free writes.
+	 * Kept on the class because the Workers runtime rejects an entry file that exports a number.
+	 */
+	static readonly PER_DAY = 200;
+
+	constructor(private state: DurableObjectState) {}
+
+	async fetch(): Promise<Response> {
+		const day = new Date().toISOString().slice(0, 10);
+		const stored = await this.state.storage.get<{ day: string; count: number }>('used');
+		const count = stored?.day === day ? stored.count : 0;
+		if (count >= LookupBudget.PER_DAY) return new Response(null, { status: 429 });
+		await this.state.storage.put('used', { day, count: count + 1 });
+		return new Response(null, { status: 200 });
+	}
+}
+
+/** Takes one lookup from the day's budget. If the counter fails, scans go on without it. */
+async function underBudget(env: Env): Promise<boolean> {
+	const budget = env.LOOKUP_BUDGET;
+	if (!budget) return true;
+	try {
+		const answer = await budget.get(budget.idFromName('gtin')).fetch('https://budget/');
+		if (answer.status === 429)
+			console.warn(`Daily budget of ${LookupBudget.PER_DAY} lookups is used up`);
+		return answer.status !== 429;
+	} catch (error) {
+		console.error(`Couldn't check the lookup budget: ${error}`);
+		return true;
+	}
+}
+
+/** Checks an old mapping with Alko again, if the day's budget allows */
+async function recheck(ean: string, env: Env): Promise<void> {
+	if (!(await underBudget(env))) return;
+	const result = await askAlko(ean, env);
+	if ('found' in result && result.found) await remember(ean, result.id, env);
+}
+
 function missKey(ean: string): Request {
 	return new Request(`https://api.alkometriikka.fi/gtin/__miss/${ean}`);
 }
@@ -151,11 +244,7 @@ async function lookup(ean: string, request: Request, env: Env, ctx: ExecutionCon
 	if (stored.value) {
 		const seenAt = Date.parse(stored.metadata?.seenAt ?? '');
 		if (!(Date.now() - seenAt < RECHECK_AFTER_MS)) {
-			ctx.waitUntil(
-				askAlko(ean, env).then((result) =>
-					'found' in result && result.found ? remember(ean, result.id, env) : undefined
-				)
-			);
+			ctx.waitUntil(recheck(ean, env));
 		}
 		return json({ id: stored.value }, 200, 86400);
 	}
@@ -165,8 +254,9 @@ async function lookup(ean: string, request: Request, env: Env, ctx: ExecutionCon
 
 	// Only lookups that reach Alko count towards the limit
 	if (!(await underLimit(env.LOOKUP_LIMITER, request))) {
-		return json({ error: 'rate_limited' }, 429);
+		return tooMany('rate_limited');
 	}
+	if (!(await underBudget(env))) return tooMany('daily_limit');
 
 	const result = await askAlko(ean, env);
 	if ('error' in result) {
@@ -290,7 +380,7 @@ async function availability(id: string, request: Request, env: Env, ctx: Executi
 		return json(stale, 200, 60);
 	}
 	if (failedRecently) return json({ error: 'upstream' }, 502);
-	if (!mayAsk) return json({ error: 'rate_limited' }, 429);
+	if (!mayAsk) return tooMany('rate_limited');
 
 	const live = await refreshAvailability(id, cache);
 	return live ? json(live, 200, AVAILABILITY_BROWSER_S) : json({ error: 'upstream' }, 502);
@@ -338,8 +428,13 @@ export default {
 		if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
 		if (pathname === '/gtin/export') return exportAll(request, env);
 		const match = pathname.match(/^\/gtin\/([^/]+)\/?$/);
-		if (match) return lookup(match[1], request, env, ctx);
 		const stock = pathname.match(/^\/availability\/([^/]+)\/?$/);
+		// The sync is a script too, but its export is above and has a token
+		if (match || stock) {
+			if (isScript(request)) return tooMany('scripted_client');
+			if (!isFromSite(request)) return tooMany('foreign_origin');
+		}
+		if (match) return lookup(match[1], request, env, ctx);
 		if (stock) return availability(stock[1], request, env, ctx);
 		return json({ error: 'not_found' }, 404);
 	}
