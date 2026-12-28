@@ -197,7 +197,9 @@ back as it does for any failure.
 
 Logs: `bunx wrangler@4 tail -c workers/api/wrangler.jsonc`, or Workers observability in the
 Cloudflare dashboard. A `502` with "status 401" or "status 403" in the log means Alko no longer
-accepts the key. Get the current one from a newer APK.
+accepts the key. Get the current one from a newer APK. The dashboard keeps 7 days of requests with
+the visitor's IP address and `User-Agent`
+(see [Analytics and privacy](analytics-and-privacy.md#api-request-logs)).
 
 Tests: `tests/workers/api.test.ts` runs the Worker against an in-memory KV and a mocked Alko.
 

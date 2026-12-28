@@ -1,7 +1,8 @@
 # Analytics and privacy
 
 Alkometriikka has no accounts and no backend that stores user data. Everything personal stays in
-the visitor's browser. Usage is measured with privacy-focused analytics.
+the visitor's browser. Usage is measured with privacy-focused analytics. Requests to
+the API Worker are also [logged for 7 days](#api-request-logs), with the visitor's IP address.
 
 ## Analytics providers
 
@@ -134,6 +135,21 @@ through it at the moment, but it is kept for possible future use.
 The scanner decodes the camera image in the browser (the browser's own `BarcodeDetector`, or
 ZXing as WebAssembly served from the site); no image leaves the device. A barcode that isn't in
 `data.json` is sent to `api.alkometriikka.fi` (the [API Worker](api-worker.md)), which asks Alko
-for it once. The Worker keeps the barcode and its product number, and nothing about who scanned
-it. Cloudflare sees the visitor's IP like on any request, and the Worker uses it only for the rate
-limit.
+for it once. The Worker stores the barcode and its product number, and nothing about who scanned
+it. The request itself is logged for 7 days, see below.
+
+## API request logs
+
+Requests to `api.alkometriikka.fi` are barcode lookups from the scanner and live store counts from
+product pages. Cloudflare Workers Logs records each one that reaches the Worker
+(`observability.logs` in `workers/api/wrangler.jsonc`):
+
+- the address requested, so which barcode or product, with the time and the response status
+- the visitor's IP address, and the approximate location and network operator Cloudflare derives
+  from it
+- the request headers, including the browser's `User-Agent`
+
+Cloudflare deletes the logs after 7 days, and only the site's Cloudflare account can read them. They
+are for finding faults and bulk scraping, and aren't combined with the analytics above. The Worker's
+own code uses the IP address only for the rate limits, and the `User-Agent` and `Origin` only to
+refuse scripts and other websites (see [API Worker](api-worker.md#storage-and-limits)).
