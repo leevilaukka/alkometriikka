@@ -292,6 +292,64 @@ describe('scripts', () => {
 		expect((await get('/gtin/export', headers, stored())).status).toBe(200);
 	});
 
+	describe('with the lookup token', () => {
+		const KILI = { 'User-Agent': 'Bun/1.4.3', Origin: '', Authorization: 'Bearer kili' };
+		const withToken = (overrides: Partial<Env> = {}) =>
+			env(memoryKV(), { LOOKUP_TOKEN: 'kili', ...overrides });
+
+		it('looks a barcode up from a server that has no browser or origin', async () => {
+			const known = await get(`/gtin/${JAMESON}`, KILI, withToken());
+			expect(known.status).toBe(200);
+			expect(await known.json()).toEqual({ id: '200047' });
+			alkoAnswers(404);
+			expect((await get(`/gtin/${JAMESON}`, KILI, withToken())).status).toBe(404);
+		});
+
+		it('refuses a wrong, missing or unset token as any script', async () => {
+			for (const [authorization, e] of [
+				['Bearer wrong', withToken()],
+				['Bearer secret', withToken()], // the export's token
+				['Bearer ', withToken()],
+				['', withToken()],
+				['Bearer kili', env()],
+				['Bearer ', env()],
+				['Bearer ', withToken({ LOOKUP_TOKEN: '' })]
+			] as const) {
+				const headers = { ...KILI, Authorization: authorization };
+				const response = await get(`/gtin/${JAMESON}`, headers, e);
+				expect(response.status).toBe(429);
+				expect(await response.json()).toMatchObject({ error: 'scripted_client' });
+			}
+			expect(alko).not.toHaveBeenCalled();
+		});
+
+		it('keeps the rate limit and the daily budget', async () => {
+			const limiter = { limit: mock(async (_: { key: string }) => ({ success: false })) };
+			const headers = { ...KILI, 'CF-Connecting-IP': '192.0.2.1' };
+			const limited = await get(
+				`/gtin/${JAMESON}`,
+				headers,
+				withToken({ LOOKUP_LIMITER: limiter })
+			);
+			expect(limited.status).toBe(429);
+			expect(await limited.json()).toMatchObject({ error: 'rate_limited' });
+			expect(limiter.limit).toHaveBeenCalledWith({ key: '192.0.2.1' });
+
+			const day = new Date().toISOString().slice(0, 10);
+			const budget = memoryBudget({ day, count: LookupBudget.PER_DAY });
+			const over = await get(`/gtin/${JAMESON}`, KILI, withToken({ LOOKUP_BUDGET: budget }));
+			expect(over.status).toBe(429);
+			expect(await over.json()).toMatchObject({ error: 'daily_limit' });
+			expect(alko).not.toHaveBeenCalled();
+		});
+
+		it('opens neither store counts nor the export', async () => {
+			expect((await get('/availability/100151', KILI, withToken())).status).toBe(429);
+			expect((await get('/gtin/export', KILI, withToken())).status).toBe(401);
+			expect(alko).not.toHaveBeenCalled();
+		});
+	});
+
 	it('gives one that pretends to be a browser the same message at the rate limit', async () => {
 		const limiter = { limit: async () => ({ success: false }) };
 		const limited = env(memoryKV(), { LOOKUP_LIMITER: limiter, AVAILABILITY_LIMITER: limiter });

@@ -59,6 +59,8 @@ export interface Env {
 	ALKO_API_KEY: string;
 	/** Bearer token the sync sends to /gtin/export (secret) */
 	EXPORT_TOKEN: string;
+	/** Bearer token Bläkkiskili's server sends to /gtin/{ean} (secret). Unset = only the site may ask */
+	LOOKUP_TOKEN?: string;
 }
 
 /** What KV keeps per barcode, as the key's metadata so a listing carries it without extra reads */
@@ -395,9 +397,14 @@ function tokensMatch(given: string, expected: string): boolean {
 	return diff === 0 && expected.length > 0;
 }
 
-async function exportAll(request: Request, env: Env): Promise<Response> {
+/** True when the request carries `expected` as its bearer token. Never for an unset or empty one. */
+function hasToken(request: Request, expected: string | undefined): boolean {
 	const auth = request.headers.get('Authorization') ?? '';
-	if (!tokensMatch(auth.replace(/^Bearer /, ''), env.EXPORT_TOKEN ?? '')) {
+	return tokensMatch(auth.replace(/^Bearer /, ''), expected ?? '');
+}
+
+async function exportAll(request: Request, env: Env): Promise<Response> {
+	if (!hasToken(request, env.EXPORT_TOKEN)) {
 		return json({ error: 'unauthorized' }, 401);
 	}
 	const entries: ({ ean: string } & GtinEntry)[] = [];
@@ -429,8 +436,9 @@ export default {
 		if (pathname === '/gtin/export') return exportAll(request, env);
 		const match = pathname.match(/^\/gtin\/([^/]+)\/?$/);
 		const stock = pathname.match(/^\/availability\/([^/]+)\/?$/);
-		// The sync is a script too, but its export is above and has a token
-		if (match || stock) {
+		// The sync is a script too, but its export is above and has a token. Bläkkiskili's server has
+		// one for barcodes, which only skips these checks: the limits in lookup() still apply to it.
+		if (stock || (match && !hasToken(request, env.LOOKUP_TOKEN))) {
 			if (isScript(request)) return tooMany('scripted_client');
 			if (!isFromSite(request)) return tooMany('foreign_origin');
 		}

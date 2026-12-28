@@ -75,4 +75,4 @@
 		}
 	}
 }
-// Secrets (wrangler secret put): ALKO_API_KEY, EXPORT_TOKEN
+// Secrets (wrangler secret put): ALKO_API_KEY, EXPORT_TOKEN, LOOKUP_TOKEN (optional)

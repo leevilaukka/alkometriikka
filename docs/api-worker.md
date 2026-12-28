@@ -53,11 +53,11 @@ sequenceDiagram
 
 ## Endpoints
 
-| Endpoint                 | Auth                                   | Answer                                                                                                                                   |
-| ------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /gtin/{ean}`        | none, rate limited                     | `200 { id }`, `404` if Alko doesn't know it, `400` for an invalid code (length or check digit), `429` over a limit, `502` if Alko failed |
-| `GET /gtin/export`       | `Authorization: Bearer <EXPORT_TOKEN>` | `200 { entries: [{ ean, id, seenAt }] }`, every stored barcode                                                                           |
-| `GET /availability/{id}` | none, rate limited                     | `200 { fetchedAt, counts: { storeId: count } }`, `400` for an invalid product number, `429` over the limit, `502` if Alko failed         |
+| Endpoint                 | Auth                                                                                               | Answer                                                                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /gtin/{ean}`        | none from the site, `Authorization: Bearer <LOOKUP_TOKEN>` from Bläkkiskili's server; rate limited | `200 { id }`, `404` if Alko doesn't know it, `400` for an invalid code (length or check digit), `429` over a limit, `502` if Alko failed |
+| `GET /gtin/export`       | `Authorization: Bearer <EXPORT_TOKEN>`                                                             | `200 { entries: [{ ean, id, seenAt }] }`, every stored barcode                                                                           |
+| `GET /availability/{id}` | none, rate limited                                                                                 | `200 { fetchedAt, counts: { storeId: count } }`, `400` for an invalid product number, `429` over the limit, `502` if Alko failed         |
 
 - Lookups send `Access-Control-Allow-Origin: *`. A product number is public, so CORS doesn't need
   to guard anything. The limits below are what protect Alko from being scraped through us.
@@ -92,6 +92,11 @@ sequenceDiagram
   other websites from using the API in their visitors' browsers, and scripts that only fake the
   `User-Agent`. **If the site moves to a new address, add it to `SITE_ORIGIN`.** A script can fake
   the `Origin` too, so the limits above are still what protects Alko.
+- **Bläkkiskili's server** (blakkiskili.party) looks up barcodes that aren't in `data.minimal.json`
+  yet. It is a script without an `Origin`, so it sends `Authorization: Bearer <LOOKUP_TOKEN>`, which
+  skips the two checks above on `/gtin/{ean}` only. The rate limit and the daily budget count its
+  lookups like anyone's. A wrong token is ignored, so the request gets the `429` any script does, and
+  with `LOOKUP_TOKEN` unset no token is accepted.
 - **Every `429` has a `message`** asking whoever runs the script to write to
   contact@alkometriikka.fi, so one that pretends to be a browser gets it at the limits. The site
   ignores the message.
@@ -175,6 +180,9 @@ bunx wrangler@4 secret put ALKO_API_KEY -c workers/api/wrangler.jsonc
 openssl rand -hex 32 | tee /dev/stderr | bunx wrangler@4 secret put EXPORT_TOKEN -c workers/api/wrangler.jsonc
 bunx wrangler@4 deploy -c workers/api/wrangler.jsonc
 ```
+
+`LOOKUP_TOKEN` is the optional secret Bläkkiskili's server sends, set there as
+`ALKOMETRIIKKA_API_TOKEN`. Its `deploy/RUNBOOK.md` has the commands that set both sides at once.
 
 The deploy creates the `api.alkometriikka.fi` custom domain (DNS record and certificate) in the
 `alkometriikka.fi` zone. Then add the same export token to the repository as the
